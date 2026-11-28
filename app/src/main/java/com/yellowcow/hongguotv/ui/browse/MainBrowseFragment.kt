@@ -1,24 +1,24 @@
 package com.yellowcow.hongguotv.ui.browse
 
-import android.content.Intent
 import android.os.Bundle
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.core.os.bundleOf
+import androidx.fragment.app.Fragment
 import androidx.leanback.app.BrowseSupportFragment
-import androidx.leanback.app.RowsSupportFragment
+import androidx.leanback.app.VerticalGridSupportFragment
 import androidx.leanback.widget.ArrayObjectAdapter
 import androidx.leanback.widget.FocusHighlight
 import androidx.leanback.widget.HeaderItem
-import androidx.leanback.widget.ListRow
-import androidx.leanback.widget.ListRowPresenter
 import androidx.leanback.widget.OnItemViewClickedListener
+import androidx.leanback.widget.OnItemViewSelectedListener
 import androidx.leanback.widget.PageRow
 import androidx.leanback.widget.Presenter
 import androidx.leanback.widget.PresenterSelector
 import androidx.leanback.widget.Row
+import androidx.leanback.widget.VerticalGridPresenter
 import androidx.lifecycle.lifecycleScope
 import com.yellowcow.hongguotv.HongguoTvApp
 import com.yellowcow.hongguotv.R
@@ -27,11 +27,12 @@ import com.yellowcow.hongguotv.model.VodItem
 import com.yellowcow.hongguotv.ui.detail.DetailActivity
 import com.yellowcow.hongguotv.ui.search.SearchActivity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Android TV home: left headers switch pages (PageRow), right side is 10-foot poster shelves.
+ * Android TV home: left headers switch pages (PageRow), right side is a flat poster grid.
  */
 class MainBrowseFragment : BrowseSupportFragment() {
     private lateinit var rowsAdapter: ArrayObjectAdapter
@@ -54,7 +55,6 @@ class MainBrowseFragment : BrowseSupportFragment() {
         }
 
         buildHeaders()
-        // Expand headers so left category rail is visible like typical TV apps.
         startHeadersTransition(true)
     }
 
@@ -69,30 +69,42 @@ class MainBrowseFragment : BrowseSupportFragment() {
             id++
         }
 
-        // Content categories first — avoid landing on empty history.
         val app = requireActivity().application as HongguoTvApp
-        for (cat in app.engines.builtin.categories()) {
+        // Same class list as NAS webpage chips (/api/home.classes).
+        for (cat in app.engines.categories()) {
             addPage(cat.name, "$PAGE_CATEGORY_PREFIX${cat.id}")
         }
         addPage(getString(R.string.row_history), PAGE_HISTORY)
         addPage(getString(R.string.row_favorites), PAGE_FAVORITES)
+
+        // Refresh class names from NAS asynchronously, rebuild headers if changed.
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) { app.engines.home(1) }
+            val latest = app.engines.categories()
+            val current = pageKeys.values
+                .filter { it.startsWith(PAGE_CATEGORY_PREFIX) }
+                .map { it.removePrefix(PAGE_CATEGORY_PREFIX) }
+            val latestIds = latest.map { it.id }
+            if (latestIds != current) {
+                buildHeaders()
+            }
+        }
     }
 
     fun pageKeyFor(headerId: Long): String = pageKeys[headerId].orEmpty()
 
-    /** Called when returning from player/detail so the poster wall is not blank. */
     fun reloadVisiblePage() {
         if (!::rowsAdapter.isInitialized) return
         if (rowsAdapter.size() == 0) {
             buildHeaders()
             startHeadersTransition(true)
         }
-        (mainFragment as? CategoryRowsFragment)?.reload()
+        (mainFragment as? CategoryGridFragment)?.reload()
     }
 
     fun ensureContentVisible() {
         if (!::rowsAdapter.isInitialized) return
-        val page = mainFragment as? CategoryRowsFragment
+        val page = mainFragment as? CategoryGridFragment
         if (page == null || page.isEmpty()) {
             reloadVisiblePage()
         }
@@ -105,10 +117,10 @@ class MainBrowseFragment : BrowseSupportFragment() {
     }
 
     private inner class PageRowFragmentFactory :
-        BrowseSupportFragment.FragmentFactory<RowsSupportFragment>() {
-        override fun createFragment(row: Any?): RowsSupportFragment {
+        BrowseSupportFragment.FragmentFactory<Fragment>() {
+        override fun createFragment(row: Any?): Fragment {
             val headerId = (row as Row).headerItem.id
-            return CategoryRowsFragment.newInstance(pageKeyFor(headerId))
+            return CategoryGridFragment.newInstance(pageKeyFor(headerId))
         }
     }
 
@@ -119,131 +131,176 @@ class MainBrowseFragment : BrowseSupportFragment() {
     }
 }
 
-class CategoryRowsFragment : RowsSupportFragment() {
-    private val cardPresenter = CardPresenter()
-    private val rowsAdapter = ArrayObjectAdapter(
-        ListRowPresenter(FocusHighlight.ZOOM_FACTOR_LARGE, true).apply {
-            shadowEnabled = true
-        },
-    )
+/** Flat poster wall with lazy page loading (same endless scroll as the NAS webpage). */
+class CategoryGridFragment :
+    VerticalGridSupportFragment(),
+    BrowseSupportFragment.MainFragmentAdapterProvider {
+
+    private val gridAdapter = ArrayObjectAdapter(GridItemPresenterSelector())
+    private val mainAdapter = BrowseSupportFragment.MainFragmentAdapter(this)
+    private val seenIds = LinkedHashSet<String>()
+    private var pageKey: String = ""
+    private var nextPage = 1
+    private var hasMore = true
+    private var loading = false
+    private var loadJob: Job? = null
+
+    override fun getMainFragmentAdapter(): BrowseSupportFragment.MainFragmentAdapter<*> = mainAdapter
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        adapter = rowsAdapter
+        pageKey = arguments?.getString(ARG_PAGE).orEmpty()
+        val gridPresenter = VerticalGridPresenter(FocusHighlight.ZOOM_FACTOR_MEDIUM, false).apply {
+            numberOfColumns = COLUMNS
+            shadowEnabled = true
+        }
+        setGridPresenter(gridPresenter)
+        adapter = gridAdapter
         onItemViewClickedListener = OnItemViewClickedListener { _, item, _, _ ->
-            if (item is VodItem) {
-                startActivity(DetailActivity.intent(requireContext(), item.id, item.title))
+            when (item) {
+                is VodItem -> startActivity(DetailActivity.intent(requireContext(), item.id, item.title))
             }
         }
+        // Prefetch next page when D-pad approaches the bottom of the wall.
+        setOnItemViewSelectedListener(
+            OnItemViewSelectedListener { _, item, _, _ ->
+                if (item !is VodItem) return@OnItemViewSelectedListener
+                val index = gridAdapter.indexOf(item)
+                if (index >= 0 && index >= gridAdapter.size() - PREFETCH_REMAINING) {
+                    loadMore()
+                }
+            },
+        )
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         super.onActivityCreated(savedInstanceState)
-        loadPage(arguments?.getString(ARG_PAGE).orEmpty())
+        reload()
     }
 
     override fun onResume() {
         super.onResume()
-        // Returning from detail/player can leave PageRow content detached — reload if empty.
-        if (rowsAdapter.size() == 0) {
+        if (gridAdapter.size() == 0 && !loading) {
             reload()
         }
     }
 
-    fun isEmpty(): Boolean = rowsAdapter.size() == 0
+    fun isEmpty(): Boolean = gridAdapter.size() == 0 || gridAdapter.get(0) is EmptyHint
 
     fun reload() {
-        loadPage(arguments?.getString(ARG_PAGE).orEmpty())
+        loadJob?.cancel()
+        loading = false
+        nextPage = 1
+        hasMore = true
+        seenIds.clear()
+        gridAdapter.clear()
+        loadMore(reset = true)
     }
 
-    private fun loadPage(pageKey: String) {
-        val app = requireActivity().application as HongguoTvApp
-        lifecycleScope.launch {
-            rowsAdapter.clear()
-            when {
-                pageKey == MainBrowseFragment.PAGE_HISTORY -> {
-                    val items = withContext(Dispatchers.IO) {
-                        app.library.recentHistory().map {
+    private fun loadMore(reset: Boolean = false) {
+        if (loading) return
+        if (!reset && !hasMore) return
+        val key = pageKey
+        if (key.isBlank()) return
+
+        // Local library pages are one-shot lists.
+        if (key == MainBrowseFragment.PAGE_HISTORY || key == MainBrowseFragment.PAGE_FAVORITES) {
+            if (!reset && gridAdapter.size() > 0) return
+            loading = true
+            loadJob = lifecycleScope.launch {
+                val app = requireActivity().application as HongguoTvApp
+                val items = withContext(Dispatchers.IO) {
+                    when (key) {
+                        MainBrowseFragment.PAGE_HISTORY -> app.library.recentHistory().map {
                             VodItem(it.seriesId, it.title, it.cover, remarks = it.episodeName)
                         }
-                    }
-                    if (items.isEmpty()) {
-                        addEmptyHint(getString(R.string.empty_history))
-                    } else {
-                        addShelf(getString(R.string.row_history), items)
-                    }
-                }
-                pageKey == MainBrowseFragment.PAGE_FAVORITES -> {
-                    val items = withContext(Dispatchers.IO) {
-                        app.library.favorites().map {
+                        else -> app.library.favorites().map {
                             VodItem(it.seriesId, it.title, it.cover, remarks = it.remarks)
                         }
                     }
-                    if (items.isEmpty()) {
-                        addEmptyHint(getString(R.string.empty_favorites))
-                    } else {
-                        addShelf(getString(R.string.row_favorites), items)
-                    }
                 }
-                pageKey.startsWith(MainBrowseFragment.PAGE_CATEGORY_PREFIX) -> {
-                    val catId = pageKey.removePrefix(MainBrowseFragment.PAGE_CATEGORY_PREFIX)
-                    val catName = app.engines.builtin.categories().find { it.id == catId }?.name
-                        ?: catId
-                    app.engines.resetFallback()
-                    val page1 = withContext(Dispatchers.IO) { app.engines.category(catId, 1) }
-                    val items = when (page1) {
-                        is EngineOutcome.Ok -> page1.value.items
-                        is EngineOutcome.Err -> {
-                            val demo = withContext(Dispatchers.IO) { app.engines.demo.home(1) }
-                            (demo as? EngineOutcome.Ok)?.value?.items.orEmpty()
-                        }
-                    }
-                    if (items.isEmpty()) {
-                        addEmptyHint(getString(R.string.error_network))
-                    } else {
-                        addShelf(catName, items.take(12))
-                        if (items.size > 12) {
-                            addShelf(getString(R.string.row_more), items.drop(12))
-                        }
-                        val page2 = withContext(Dispatchers.IO) { app.engines.category(catId, 2) }
-                        if (page2 is EngineOutcome.Ok && page2.value.items.isNotEmpty()) {
-                            addShelf(getString(R.string.row_more_page), page2.value.items)
-                        }
-                    }
-                }
-                else -> addEmptyHint(getString(R.string.browse_title))
+                appendItems(
+                    items,
+                    emptyHint = when (key) {
+                        MainBrowseFragment.PAGE_HISTORY -> getString(R.string.empty_history)
+                        else -> getString(R.string.empty_favorites)
+                    },
+                )
+                hasMore = false
+                loading = false
             }
-            if (rowsAdapter.size() > 0) {
-                setSelectedPosition(0, true)
+            return
+        }
+
+        if (!key.startsWith(MainBrowseFragment.PAGE_CATEGORY_PREFIX)) return
+        val catId = key.removePrefix(MainBrowseFragment.PAGE_CATEGORY_PREFIX)
+        val page = nextPage
+        loading = true
+        loadJob = lifecycleScope.launch {
+            val app = requireActivity().application as HongguoTvApp
+            if (page == 1) app.engines.resetFallback()
+            val outcome = withContext(Dispatchers.IO) { app.engines.category(catId, page) }
+            val pageItems: List<VodItem> = when (outcome) {
+                is EngineOutcome.Ok -> outcome.value.items
+                is EngineOutcome.Err -> {
+                    if (page == 1) {
+                        val demo = withContext(Dispatchers.IO) { app.engines.demo.home(1) }
+                        (demo as? EngineOutcome.Ok)?.value?.items.orEmpty()
+                    } else {
+                        emptyList()
+                    }
+                }
+            }
+            val added = appendItems(pageItems, emptyHint = getString(R.string.error_network))
+            nextPage = page + 1
+            // NAS human/ai often report hasMore=false while later pages still return
+            // items. Ignore the flag; stop only when a page adds nothing new.
+            hasMore = added > 0
+            loading = false
+            // Short first pages (e.g. 6 posters) never reach the "near bottom"
+            // threshold — chain-load until the wall is tall enough or exhausted.
+            if (hasMore && gridAdapter.size() < PREFETCH_REMAINING) {
+                loadMore()
             }
         }
     }
 
-    private fun addShelf(title: String, items: List<VodItem>) {
-        if (items.isEmpty()) return
-        val list = ArrayObjectAdapter(cardPresenter)
-        items.forEach { list.add(it) }
-        rowsAdapter.add(ListRow(HeaderItem(rowsAdapter.size().toLong(), title), list))
-    }
-
-    private fun addEmptyHint(message: String) {
-        val list = ArrayObjectAdapter(EmptyHintPresenter())
-        list.add(message)
-        rowsAdapter.add(ListRow(HeaderItem(0, ""), list))
+    /** @return number of newly appended posters */
+    private fun appendItems(items: List<VodItem>, emptyHint: String): Int {
+        val fresh = ArrayList<VodItem>(items.size)
+        for (item in items) {
+            if (item.id.isBlank()) continue
+            if (seenIds.add(item.id)) fresh.add(item)
+        }
+        if (fresh.isEmpty() && gridAdapter.size() == 0) {
+            gridAdapter.add(EmptyHint(emptyHint))
+            return 0
+        }
+        // Drop empty-state cell once real posters arrive.
+        if (gridAdapter.size() == 1 && gridAdapter.get(0) is EmptyHint && fresh.isNotEmpty()) {
+            gridAdapter.clear()
+        }
+        fresh.forEach { gridAdapter.add(it) }
+        return fresh.size
     }
 
     companion object {
         private const val ARG_PAGE = "page"
+        private const val COLUMNS = 5
+        /** Start fetching when focus is within ~2 rows of the end. */
+        private const val PREFETCH_REMAINING = COLUMNS * 2
 
-        fun newInstance(pageKey: String): CategoryRowsFragment =
-            CategoryRowsFragment().apply {
+        fun newInstance(pageKey: String): CategoryGridFragment =
+            CategoryGridFragment().apply {
                 arguments = bundleOf(ARG_PAGE to pageKey)
             }
     }
 }
 
-/** Simple focusable text card used when a page has no posters. */
-private class EmptyHintPresenter : Presenter() {
+data class EmptyHint(val message: String)
+
+/** Focusable empty-state cell inside the poster grid. */
+class EmptyHintPresenter : Presenter() {
     override fun onCreateViewHolder(parent: ViewGroup): ViewHolder {
         val tv = TextView(parent.context).apply {
             layoutParams = ViewGroup.LayoutParams(720, 180)
@@ -258,7 +315,11 @@ private class EmptyHintPresenter : Presenter() {
     }
 
     override fun onBindViewHolder(viewHolder: ViewHolder, item: Any?) {
-        (viewHolder.view as TextView).text = item?.toString().orEmpty()
+        val msg = when (item) {
+            is EmptyHint -> item.message
+            else -> item?.toString().orEmpty()
+        }
+        (viewHolder.view as TextView).text = msg
     }
 
     override fun onUnbindViewHolder(viewHolder: ViewHolder) = Unit

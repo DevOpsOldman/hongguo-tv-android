@@ -19,6 +19,19 @@
         <item name="defaultSearchColor">@color/search_opaque</item>
     </style>
 
+    <style name="Theme.HongguoTv.Search" parent="Theme.Leanback">
+        <item name="android:windowBackground">@color/default_background</item>
+        <item name="android:windowFullscreen">true</item>
+        <!-- No Browse left-rail margins; search uses a full-width flat grid. -->
+        <item name="browsePaddingStart">0dp</item>
+        <item name="browsePaddingEnd">0dp</item>
+        <item name="browsePaddingTop">0dp</item>
+        <item name="browsePaddingBottom">0dp</item>
+        <item name="browseRowsMarginStart">0dp</item>
+        <item name="browseRowsMarginTop">0dp</item>
+        <item name="defaultSearchColor">@color/search_opaque</item>
+    </style>
+
     <style name="Theme.HongguoTv.Player" parent="Theme.AppCompat.NoActionBar">
         <item name="android:windowBackground">@android:color/black</item>
         <item name="android:windowFullscreen">true</item>

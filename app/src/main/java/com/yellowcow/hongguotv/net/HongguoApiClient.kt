@@ -47,6 +47,18 @@ class HongguoApiClient(
         routerData(url)
     }
 
+    /** Website path categories: /category/real-drama, /category/comic-drama, /category/ai-drama */
+    suspend fun categoryPathPage(path: String, page: Int): JSONObject = withContext(Dispatchers.IO) {
+        val clean = path.trim().trim('/')
+        require(clean.matches(Regex("^[a-z0-9\\-/]+$"))) { "Unsupported category path" }
+        val url = if (page > 1) {
+            "$SITE/category/$clean?page=$page"
+        } else {
+            "$SITE/category/$clean"
+        }
+        routerData(url)
+    }
+
     suspend fun rankPage(route: String, page: Int = 1): List<VodItem> = withContext(Dispatchers.IO) {
         require(route in RANK_ROUTES) { "Unsupported rank route" }
         val suffix = if (page > 1) "?page=$page" else ""

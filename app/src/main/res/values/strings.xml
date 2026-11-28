@@ -5,10 +5,16 @@
     <string name="search_title">搜索短剧</string>
     <string name="search_hint">输入剧名关键词</string>
     <string name="search_empty">未找到相关短剧</string>
+    <string name="search_loading">正在搜索…</string>
+    <string name="search_result_count">「%1$s」· %2$d 部</string>
     <string name="category_short">短剧</string>
     <string name="category_human">真人剧</string>
     <string name="category_comic">漫剧</string>
-    <string name="category_rank">热播榜</string>
+    <string name="category_ai">AI剧</string>
+    <string name="category_rank">红果热播榜</string>
+    <string name="category_rank_human">真人剧热播榜</string>
+    <string name="category_rank_comic">漫剧热播榜</string>
+    <string name="category_rank_ai">AI剧热播榜</string>
     <string name="row_history">观看历史</string>
     <string name="row_favorites">我的收藏</string>
     <string name="row_search">搜索</string>

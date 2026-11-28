@@ -1,5 +1,6 @@
 package com.yellowcow.hongguotv.engine
 
+import com.yellowcow.hongguotv.model.CategoryDef
 import com.yellowcow.hongguotv.model.EngineError
 import com.yellowcow.hongguotv.model.EngineOutcome
 import com.yellowcow.hongguotv.model.PagedItems
@@ -8,29 +9,49 @@ import com.yellowcow.hongguotv.model.PlayResult
 import com.yellowcow.hongguotv.model.SeriesDetail
 
 /**
- * Primary builtin engine with demo fallback for browse/search when upstream fails.
+ * Prefer NAS hongguo-web (same classes as the NAS webpage), then direct site, then demo.
  */
 class EngineRegistry(
+    val nas: NasHongguoEngine? = null,
     val builtin: BuiltinHongguoEngine = BuiltinHongguoEngine(),
     val demo: DemoEngine = DemoEngine(),
 ) {
     var useDemoFallback: Boolean = false
         private set
 
-    val active: SourceEngine
-        get() = if (useDemoFallback) demo else builtin
+    fun categories(): List<CategoryDef> =
+        nas?.categories()?.ifEmpty { null } ?: builtin.categories()
 
     suspend fun home(page: Int): EngineOutcome<PagedItems> =
-        listWithFallback { builtin.home(page) }
+        catalogFallback(page) { nas?.home(page) }
 
     suspend fun category(categoryId: String, page: Int): EngineOutcome<PagedItems> =
-        listWithFallback { builtin.category(categoryId, page) }
+        catalogFallback(page, categoryId) { nas?.category(categoryId, page) }
 
-    suspend fun search(keyword: String, page: Int): EngineOutcome<PagedItems> =
-        listWithFallback { builtin.search(keyword, page) }
+    suspend fun search(keyword: String, page: Int): EngineOutcome<PagedItems> {
+        when (val nasResult = nas?.search(keyword, page)) {
+            is EngineOutcome.Ok -> {
+                useDemoFallback = false
+                return nasResult
+            }
+            is EngineOutcome.Err, null -> Unit
+        }
+        when (val site = builtin.search(keyword, page)) {
+            is EngineOutcome.Ok -> {
+                useDemoFallback = false
+                return site
+            }
+            is EngineOutcome.Err -> Unit
+        }
+        useDemoFallback = true
+        return demo.search(keyword, page)
+    }
 
     suspend fun detail(seriesId: String): EngineOutcome<SeriesDetail> {
-        // Numeric ids always hit the real site; demo ids keep the offline catalog.
+        when (val nasResult = nas?.detail(seriesId)) {
+            is EngineOutcome.Ok -> return nasResult
+            is EngineOutcome.Err, null -> Unit
+        }
         if (seriesId.all { it.isDigit() }) {
             return when (val result = builtin.detail(seriesId)) {
                 is EngineOutcome.Ok -> result
@@ -41,6 +62,10 @@ class EngineRegistry(
     }
 
     suspend fun play(request: PlayRequest): EngineOutcome<PlayResult> {
+        when (val nasResult = nas?.play(request)) {
+            is EngineOutcome.Ok -> return nasResult
+            is EngineOutcome.Err, null -> Unit
+        }
         if (request.seriesId.all { it.isDigit() } || request.episodeId.startsWith("v1_")) {
             return when (val result = builtin.play(request)) {
                 is EngineOutcome.Ok -> result
@@ -50,24 +75,29 @@ class EngineRegistry(
         return demo.play(request)
     }
 
-    private suspend fun listWithFallback(
-        block: suspend () -> EngineOutcome<PagedItems>,
+    private suspend fun catalogFallback(
+        page: Int,
+        categoryId: String? = null,
+        primary: suspend () -> EngineOutcome<PagedItems>?,
     ): EngineOutcome<PagedItems> {
-        val primary = block()
-        if (primary is EngineOutcome.Ok) {
-            // Real upstream succeeded — clear sticky demo flag so detail/play stay on builtin.
-            useDemoFallback = false
-            return primary
-        }
-        val err = (primary as? EngineOutcome.Err)?.error
-        if (err != null && err.stage in setOf("catalog", "search") && err.retryable) {
-            useDemoFallback = true
-            return when (err.stage) {
-                "search" -> demo.search("", 1)
-                else -> demo.home(1)
+        when (val nasResult = primary()) {
+            is EngineOutcome.Ok -> {
+                useDemoFallback = false
+                return nasResult
             }
+            is EngineOutcome.Err, null -> Unit
         }
-        return primary
+        val site = if (categoryId != null) {
+            builtin.category(categoryId, page)
+        } else {
+            builtin.home(page)
+        }
+        if (site is EngineOutcome.Ok) {
+            useDemoFallback = false
+            return site
+        }
+        useDemoFallback = true
+        return if (categoryId != null) demo.category(categoryId, page) else demo.home(page)
     }
 
     fun resetFallback() {

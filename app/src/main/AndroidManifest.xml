@@ -42,7 +42,9 @@
         <activity
             android:name=".ui.search.SearchActivity"
             android:exported="true"
-            android:theme="@style/Theme.HongguoTv.Leanback">
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="stateVisible|adjustPan"
+            android:theme="@style/Theme.HongguoTv.Search">
             <!-- exported for adb/TV automation; no launcher intent-filter -->
         </activity>
 

@@ -7,10 +7,12 @@ import com.yellowcow.hongguotv.model.PagedItems
 import com.yellowcow.hongguotv.model.PlayRequest
 import com.yellowcow.hongguotv.model.PlayResult
 import com.yellowcow.hongguotv.model.SeriesDetail
+import com.yellowcow.hongguotv.model.VodItem
 import com.yellowcow.hongguotv.net.HongguoApiClient
 
 /**
- * Built-in engine: talks to hongguoduanju.com directly from the device (no NAS / RuoYi).
+ * Direct hongguoduanju.com fallback when NAS is unreachable.
+ * Category ids/names stay aligned with NAS `/api/home` classes.
  */
 class BuiltinHongguoEngine(
     private val api: HongguoApiClient = HongguoApiClient(),
@@ -33,24 +35,22 @@ class BuiltinHongguoEngine(
         }
     })
 
-    private val categories = listOf(
-        CategoryDef("short", "短剧"),
-        CategoryDef("human", "真人剧"),
-        CategoryDef("comic", "漫剧"),
-        CategoryDef("rank_hot", "热播榜"),
+    private enum class Kind { PATH, RANK, QUERY }
+
+    private data class CatSpec(val id: String, val name: String, val kind: Kind, val value: String)
+
+    private val specs = listOf(
+        CatSpec("short", "短剧", Kind.QUERY, "tab=1&sort_type=1"),
+        CatSpec("human", "真人剧", Kind.PATH, "real-drama"),
+        CatSpec("comic", "漫剧", Kind.PATH, "comic-drama"),
+        CatSpec("ai", "AI剧", Kind.PATH, "ai-drama"),
+        CatSpec("rank_hot", "红果热播榜", Kind.RANK, "hot-drama"),
+        CatSpec("rank_human", "真人剧热播榜", Kind.RANK, "hot-real-drama"),
+        CatSpec("rank_comic", "漫剧热播榜", Kind.RANK, "hot-comic-drama"),
+        CatSpec("rank_ai", "AI剧热播榜", Kind.RANK, "hot-ai-drama"),
     )
 
-    private val categoryQuery = mapOf(
-        "short" to "tab=1&sort_type=1",
-        "human" to "rank=hot-real-drama",
-        "comic" to "rank=hot-comic-drama",
-    )
-
-    private val rankRoute = mapOf(
-        "rank_hot" to "hot-drama",
-        "human" to "hot-real-drama",
-        "comic" to "hot-comic-drama",
-    )
+    private val categories = specs.map { CategoryDef(it.id, it.name) }
 
     override fun categories(): List<CategoryDef> = categories
 
@@ -58,24 +58,34 @@ class BuiltinHongguoEngine(
         category("short", page)
 
     override suspend fun category(categoryId: String, page: Int): EngineOutcome<PagedItems> {
+        val spec = specs.find { it.id == categoryId }
+            ?: return EngineOutcome.Err(
+                EngineError("BAD_CATEGORY", "未知分类: $categoryId", "catalog", retryable = false),
+            )
         return try {
-            when (categoryId) {
-                "rank_hot", "human", "comic" -> {
-                    val route = rankRoute[categoryId] ?: "hot-drama"
-                    val items = api.rankPage(route, page)
+            when (spec.kind) {
+                Kind.RANK -> {
+                    val items = dedupe(api.rankPage(spec.value, page))
+                    EngineOutcome.Ok(
+                        PagedItems(items = items, page = page, hasMore = items.size >= 20, channel = "rank"),
+                    )
+                }
+                Kind.PATH -> {
+                    val data = api.categoryPathPage(spec.value, page)
+                    val items = dedupe(api.parseCategoryItems(data))
+                    val totalPages = api.pageCount(data)
                     EngineOutcome.Ok(
                         PagedItems(
                             items = items,
                             page = page,
-                            hasMore = items.size >= 20,
-                            channel = "rank",
+                            hasMore = if (totalPages > 0) page < totalPages else items.size >= 20,
+                            channel = "web-path",
                         ),
                     )
                 }
-                else -> {
-                    val query = categoryQuery[categoryId] ?: categoryQuery["short"]!!
-                    val data = api.categoryPage(query, page)
-                    val items = api.parseCategoryItems(data)
+                Kind.QUERY -> {
+                    val data = api.categoryPage(spec.value, page)
+                    val items = dedupe(api.parseCategoryItems(data))
                     val totalPages = api.pageCount(data)
                     EngineOutcome.Ok(
                         PagedItems(
@@ -89,37 +99,25 @@ class BuiltinHongguoEngine(
             }
         } catch (e: Exception) {
             EngineOutcome.Err(
-                EngineError(
-                    code = "CATEGORY_FAILED",
-                    message = e.message ?: "分类加载失败",
-                    stage = "catalog",
-                    retryable = true,
-                ),
+                EngineError("CATEGORY_FAILED", e.message ?: "分类加载失败", "catalog", retryable = true),
             )
         }
     }
 
-    override suspend fun search(keyword: String, page: Int): EngineOutcome<PagedItems> {
-        return try {
-            val result = api.websiteSearch(keyword, page)
-            EngineOutcome.Ok(
-                PagedItems(
-                    items = result.items,
-                    page = result.page,
-                    hasMore = result.hasMore,
-                    channel = "web-search",
-                ),
-            )
-        } catch (e: Exception) {
-            EngineOutcome.Err(
-                EngineError(
-                    code = "SEARCH_FAILED",
-                    message = e.message ?: "搜索失败",
-                    stage = "search",
-                    retryable = true,
-                ),
-            )
-        }
+    override suspend fun search(keyword: String, page: Int): EngineOutcome<PagedItems> = try {
+        val result = api.websiteSearch(keyword, page)
+        EngineOutcome.Ok(
+            PagedItems(
+                items = dedupe(result.items),
+                page = result.page,
+                hasMore = result.hasMore,
+                channel = "web-search",
+            ),
+        )
+    } catch (e: Exception) {
+        EngineOutcome.Err(
+            EngineError("SEARCH_FAILED", e.message ?: "搜索失败", "search", retryable = true),
+        )
     }
 
     override suspend fun detail(seriesId: String): EngineOutcome<SeriesDetail> {
@@ -130,12 +128,7 @@ class BuiltinHongguoEngine(
             val payload = api.seriesDetail(seriesId)
             if (payload.episodes.isEmpty()) {
                 return EngineOutcome.Err(
-                    EngineError(
-                        code = "EPISODES_LIMITED",
-                        message = "官网详情仅返回少量分集；完整列表需移植 App video_detail 签名接口",
-                        stage = "detail",
-                        retryable = false,
-                    ),
+                    EngineError("EPISODES_LIMITED", "官网详情分集为空", "detail", retryable = false),
                 )
             }
             EngineOutcome.Ok(
@@ -151,16 +144,16 @@ class BuiltinHongguoEngine(
             )
         } catch (e: Exception) {
             EngineOutcome.Err(
-                EngineError(
-                    code = "DETAIL_FAILED",
-                    message = e.message ?: "详情加载失败",
-                    stage = "detail",
-                    retryable = true,
-                ),
+                EngineError("DETAIL_FAILED", e.message ?: "详情加载失败", "detail", retryable = true),
             )
         }
     }
 
     override suspend fun play(request: PlayRequest): EngineOutcome<PlayResult> =
         pipeline.resolve(request)
+
+    private fun dedupe(items: List<VodItem>): List<VodItem> {
+        val seen = LinkedHashSet<String>()
+        return items.filter { seen.add(it.id) }
+    }
 }

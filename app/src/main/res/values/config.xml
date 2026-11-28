@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      Optional NAS hongguo-web base URL (same catalog as the webpage).
+      Leave empty to skip NAS and use BuiltinHongguoEngine / DemoEngine only.
+      Example: http://192.168.1.100:18787
+    -->
+    <string name="nas_hongguo_base_url" translatable="false">http://192.168.31.186:18787</string>
+</resources>

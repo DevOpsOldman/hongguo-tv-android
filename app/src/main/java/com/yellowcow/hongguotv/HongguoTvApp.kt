@@ -4,6 +4,8 @@ import android.app.Application
 import com.yellowcow.hongguotv.data.local.AppDatabase
 import com.yellowcow.hongguotv.data.repo.LibraryRepository
 import com.yellowcow.hongguotv.engine.EngineRegistry
+import com.yellowcow.hongguotv.engine.NasHongguoEngine
+import com.yellowcow.hongguotv.net.NasHongguoClient
 
 class HongguoTvApp : Application() {
     lateinit var engines: EngineRegistry
@@ -15,6 +17,12 @@ class HongguoTvApp : Application() {
         super.onCreate()
         val db = AppDatabase.get(this)
         library = LibraryRepository(db.historyDao(), db.favoriteDao())
-        engines = EngineRegistry()
+        val nasUrl = getString(R.string.nas_hongguo_base_url).trim()
+        val nas = if (nasUrl.isNotEmpty()) {
+            NasHongguoEngine(NasHongguoClient(nasUrl))
+        } else {
+            null
+        }
+        engines = EngineRegistry(nas = nas)
     }
 }

@@ -5,11 +5,12 @@ import android.graphics.drawable.GradientDrawable
 import android.view.ViewGroup
 import androidx.leanback.widget.ImageCardView
 import androidx.leanback.widget.Presenter
+import androidx.leanback.widget.PresenterSelector
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions
 import com.yellowcow.hongguotv.model.VodItem
 
-/** 10-foot TV poster card: large portrait, info only when focused. */
+/** Poster tile for the flat VerticalGrid wall. */
 class CardPresenter : Presenter() {
     override fun onCreateViewHolder(parent: ViewGroup): ViewHolder {
         val card = ImageCardView(parent.context).apply {
@@ -28,7 +29,7 @@ class CardPresenter : Presenter() {
         card.contentText = vod.remarks.ifBlank { vod.tags.joinToString(" · ") }
         val placeholder = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = 12f
+            cornerRadius = 10f
             setColor(Color.parseColor("#243044"))
         }
         if (vod.cover.isNotBlank()) {
@@ -51,7 +52,20 @@ class CardPresenter : Presenter() {
     }
 
     companion object {
-        private const val CARD_WIDTH = 260
-        private const val CARD_HEIGHT = 390
+        // 5-column flat wall on 1080p
+        const val CARD_WIDTH = 200
+        const val CARD_HEIGHT = 300
     }
+}
+
+/** Selects card vs empty-hint presenters for the grid adapter. */
+class GridItemPresenterSelector : PresenterSelector() {
+    private val card = CardPresenter()
+    private val empty = EmptyHintPresenter()
+    private val all = arrayOf<Presenter>(card, empty)
+
+    override fun getPresenter(item: Any?): Presenter =
+        if (item is EmptyHint) empty else card
+
+    override fun getPresenters(): Array<Presenter> = all
 }

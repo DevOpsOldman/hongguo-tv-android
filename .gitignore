@@ -5,3 +5,8 @@ local.properties
 *.iml
 app/build/
 .DS_Store
+test-shots/
+*.apk
+captures/
+.cxx/
+.externalNativeBuild/

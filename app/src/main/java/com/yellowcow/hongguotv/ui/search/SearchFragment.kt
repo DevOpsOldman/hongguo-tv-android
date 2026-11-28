@@ -2,123 +2,163 @@ package com.yellowcow.hongguotv.ui.search
 
 import android.os.Bundle
 import android.view.View
-import android.widget.EditText
-import androidx.leanback.app.SearchSupportFragment
+import androidx.leanback.app.VerticalGridSupportFragment
 import androidx.leanback.widget.ArrayObjectAdapter
-import androidx.leanback.widget.HeaderItem
-import androidx.leanback.widget.ListRow
-import androidx.leanback.widget.ListRowPresenter
-import androidx.leanback.widget.ObjectAdapter
+import androidx.leanback.widget.FocusHighlight
 import androidx.leanback.widget.OnItemViewClickedListener
+import androidx.leanback.widget.OnItemViewSelectedListener
+import androidx.leanback.widget.VerticalGridPresenter
+import androidx.leanback.widget.VerticalGridView
 import androidx.lifecycle.lifecycleScope
 import com.yellowcow.hongguotv.HongguoTvApp
 import com.yellowcow.hongguotv.R
 import com.yellowcow.hongguotv.model.EngineOutcome
 import com.yellowcow.hongguotv.model.VodItem
-import com.yellowcow.hongguotv.ui.browse.CardPresenter
+import com.yellowcow.hongguotv.ui.browse.EmptyHint
+import com.yellowcow.hongguotv.ui.browse.GridItemPresenterSelector
 import com.yellowcow.hongguotv.ui.detail.DetailActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class SearchFragment : SearchSupportFragment(), SearchSupportFragment.SearchResultProvider {
-    private val rowsAdapter = ArrayObjectAdapter(ListRowPresenter())
-    private val cardPresenter = CardPresenter()
+/** Flat 5-column poster wall for search results, with lazy page loading. */
+class SearchFragment : VerticalGridSupportFragment() {
+    private val gridAdapter = ArrayObjectAdapter(GridItemPresenterSelector())
+    private val seenIds = LinkedHashSet<String>()
     private var searchJob: Job? = null
+    private var statusListener: ((String) -> Unit)? = null
+    private var currentQuery = ""
+    private var nextPage = 1
+    private var hasMore = false
+    private var loading = false
+
+    /** When false (default while typing), results never steal EditText focus. */
+    var stealFocusOnResults: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        title = getString(R.string.search_title)
-        setSearchResultProvider(this)
-        // Emulator / remotes without ASR: clicking mic focuses the text field for IME typing.
-        setSpeechRecognitionCallback {
-            focusSearchEditText()
+        val gridPresenter = VerticalGridPresenter(FocusHighlight.ZOOM_FACTOR_MEDIUM, false).apply {
+            numberOfColumns = COLUMNS
+            shadowEnabled = true
         }
-        setOnItemViewClickedListener(
-            OnItemViewClickedListener { _, item, _, _ ->
-                val vod = item as VodItem
-                startActivity(DetailActivity.intent(requireContext(), vod.id, vod.title))
+        setGridPresenter(gridPresenter)
+        adapter = gridAdapter
+        onItemViewClickedListener = OnItemViewClickedListener { _, item, _, _ ->
+            if (item is VodItem) {
+                startActivity(DetailActivity.intent(requireContext(), item.id, item.title))
+            }
+        }
+        setOnItemViewSelectedListener(
+            OnItemViewSelectedListener { _, item, _, _ ->
+                if (item !is VodItem) return@OnItemViewSelectedListener
+                val index = gridAdapter.indexOf(item)
+                if (index >= 0 && index >= gridAdapter.size() - PREFETCH_REMAINING) {
+                    loadMore()
+                }
             },
         )
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        view.post {
-            focusSearchEditText()
-            val preset = activity?.intent?.getStringExtra(SearchActivity.EXTRA_QUERY).orEmpty()
-            if (preset.isNotBlank()) {
-                setSearchQuery(preset, true)
-            }
-        }
+        view.post { configureGridView(view) }
     }
 
-    private fun focusSearchEditText() {
-        val edit = view?.findViewById<EditText>(androidx.leanback.R.id.lb_search_text_editor)
-        edit?.let {
-            it.isFocusable = true
-            it.isFocusableInTouchMode = true
-            it.requestFocus()
-            val imm = requireContext().getSystemService(android.content.Context.INPUT_METHOD_SERVICE)
-                as? android.view.inputmethod.InputMethodManager
-            imm?.showSoftInput(it, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
-        }
+    private fun configureGridView(root: View) {
+        val grid = root.findViewById<VerticalGridView>(androidx.leanback.R.id.browse_grid) ?: return
+        val lp = grid.layoutParams
+        lp.width = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        lp.height = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        grid.layoutParams = lp
+        grid.setPadding(0, 0, 0, 0)
+        grid.clipToPadding = false
+        grid.setGravity(android.view.Gravity.TOP or android.view.Gravity.START)
+        grid.itemAlignmentOffset = 0
+        grid.itemAlignmentOffsetPercent = VerticalGridView.ITEM_ALIGN_OFFSET_PERCENT_DISABLED
+        grid.windowAlignmentOffsetPercent = 0f
     }
 
-    override fun getResultsAdapter(): ObjectAdapter = rowsAdapter
+    fun setStatusListener(listener: (String) -> Unit) {
+        statusListener = listener
+    }
 
-    override fun onQueryTextChange(newQuery: String): Boolean {
+    fun focusWall() {
+        view?.findViewById<VerticalGridView>(androidx.leanback.R.id.browse_grid)?.requestFocus()
+    }
+
+    fun search(query: String) {
         searchJob?.cancel()
-        if (newQuery.isBlank()) {
-            rowsAdapter.clear()
-            return true
+        loading = false
+        val q = query.trim()
+        currentQuery = q
+        nextPage = 1
+        hasMore = true
+        seenIds.clear()
+        gridAdapter.clear()
+        if (q.isEmpty()) {
+            statusListener?.invoke("")
+            return
         }
-        if (newQuery.length < 1) return true
+        statusListener?.invoke(getString(R.string.search_loading))
+        loadMore()
+    }
+
+    private fun loadMore() {
+        val q = currentQuery
+        if (q.isEmpty() || loading || !hasMore) return
+        val page = nextPage
+        loading = true
         searchJob = lifecycleScope.launch {
-            delay(350)
-            search(newQuery)
-        }
-        return true
-    }
+            val app = requireActivity().application as HongguoTvApp
+            val result = withContext(Dispatchers.IO) { app.engines.search(q, page) }
+            if (currentQuery != q) return@launch
 
-    override fun onQueryTextSubmit(query: String): Boolean {
-        searchJob?.cancel()
-        search(query)
-        return true
-    }
-
-    private fun search(query: String) {
-        val app = requireActivity().application as HongguoTvApp
-        lifecycleScope.launch {
-            rowsAdapter.clear()
-            val result = withContext(Dispatchers.IO) { app.engines.search(query, 1) }
-            val items = when (result) {
-                is EngineOutcome.Ok -> result.value.items
-                is EngineOutcome.Err -> emptyList()
+            val pageItems: List<VodItem>
+            val apiHasMore: Boolean
+            when (result) {
+                is EngineOutcome.Ok -> {
+                    pageItems = result.value.items
+                    apiHasMore = result.value.hasMore
+                }
+                is EngineOutcome.Err -> {
+                    pageItems = emptyList()
+                    apiHasMore = false
+                }
             }
-            if (items.isEmpty()) {
-                val empty = ArrayObjectAdapter(cardPresenter)
-                rowsAdapter.add(
-                    ListRow(
-                        HeaderItem(0, getString(R.string.search_title) + " · 无结果"),
-                        empty,
-                    ),
+
+            var added = 0
+            for (item in pageItems) {
+                if (item.id.isBlank()) continue
+                if (seenIds.add(item.id)) {
+                    gridAdapter.add(item)
+                    added++
+                }
+            }
+
+            if (page == 1 && added == 0) {
+                gridAdapter.add(EmptyHint(getString(R.string.search_empty)))
+                statusListener?.invoke(getString(R.string.search_empty))
+            } else if (gridAdapter.size() > 0 && gridAdapter.get(0) !is EmptyHint) {
+                statusListener?.invoke(
+                    getString(R.string.search_result_count, q, seenIds.size),
                 )
-                return@launch
+                if (stealFocusOnResults && page == 1) {
+                    focusWall()
+                }
             }
-            val rowAdapter = ArrayObjectAdapter(cardPresenter)
-            items.forEach { rowAdapter.add(it) }
-            rowsAdapter.add(ListRow(HeaderItem(0, "「$query」· ${items.size}"), rowAdapter))
-            hideIme()
+
+            nextPage = page + 1
+            hasMore = added > 0 || (apiHasMore && pageItems.isNotEmpty())
+            loading = false
+            if (hasMore && gridAdapter.size() < PREFETCH_REMAINING) {
+                loadMore()
+            }
         }
     }
 
-    private fun hideIme() {
-        val imm = requireContext().getSystemService(android.content.Context.INPUT_METHOD_SERVICE)
-            as? android.view.inputmethod.InputMethodManager
-        val token = view?.windowToken ?: return
-        imm?.hideSoftInputFromWindow(token, 0)
+    companion object {
+        private const val COLUMNS = 5
+        private const val PREFETCH_REMAINING = COLUMNS * 2
     }
 }

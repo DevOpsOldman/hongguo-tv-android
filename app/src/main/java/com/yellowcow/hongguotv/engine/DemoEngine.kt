@@ -43,7 +43,11 @@ class DemoEngine : SourceEngine {
         CategoryDef("short", "短剧"),
         CategoryDef("human", "真人剧"),
         CategoryDef("comic", "漫剧"),
-        CategoryDef("rank_hot", "热播榜"),
+        CategoryDef("ai", "AI剧"),
+        CategoryDef("rank_hot", "红果热播榜"),
+        CategoryDef("rank_human", "真人剧热播榜"),
+        CategoryDef("rank_comic", "漫剧热播榜"),
+        CategoryDef("rank_ai", "AI剧热播榜"),
     )
 
     override suspend fun home(page: Int): EngineOutcome<PagedItems> =
