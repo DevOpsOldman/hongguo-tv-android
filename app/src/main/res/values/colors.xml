@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="fastlane_background">#121826</color>
+    <color name="search_opaque">#E85D4C</color>
+    <color name="selected_background">#1E2A3F</color>
+    <color name="default_background">#0B0F17</color>
+    <color name="primary">#E85D4C</color>
+</resources>
