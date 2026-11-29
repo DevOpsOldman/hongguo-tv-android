@@ -10,11 +10,14 @@ import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import com.yellowcow.hongguotv.HongguoTvApp
 import com.yellowcow.hongguotv.R
 import com.yellowcow.hongguotv.databinding.ActivityPlaybackBinding
@@ -93,7 +96,12 @@ class PlaybackActivity : AppCompatActivity() {
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
+                        android.util.Log.e("HongguoPlay", "ExoPlayer error ${error.errorCodeName}: ${error.message}", error)
                         Toast.makeText(this@PlaybackActivity, error.message ?: "播放错误", Toast.LENGTH_LONG).show()
+                    }
+
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        android.util.Log.i("HongguoPlay", "isPlaying=$isPlaying pos=${exo.currentPosition}")
                     }
                 })
             }
@@ -108,18 +116,38 @@ class PlaybackActivity : AppCompatActivity() {
                 app.engines.play(PlayRequest(episodeId = ep.id, seriesId = seriesId))
             }
             when (result) {
-                is EngineOutcome.Ok -> startPlayback(result.value.url, result.value.headers)
-                is EngineOutcome.Err -> Toast.makeText(
-                    this@PlaybackActivity,
-                    getString(R.string.error_playback_stub, result.error.message),
-                    Toast.LENGTH_LONG,
-                ).show()
+                is EngineOutcome.Ok -> {
+                    android.util.Log.i(
+                        "HongguoPlay",
+                        "play ok url=${result.value.url} mime=${result.value.mimeType} codec=${result.value.codec}",
+                    )
+                    startPlayback(result.value.url, result.value.mimeType, result.value.headers)
+                }
+                is EngineOutcome.Err -> {
+                    android.util.Log.e("HongguoPlay", "play err ${result.error.code}: ${result.error.message}")
+                    Toast.makeText(
+                        this@PlaybackActivity,
+                        getString(R.string.error_playback_stub, result.error.message),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
             }
         }
     }
 
-    private fun startPlayback(url: String, headers: Map<String, String>) {
-        val item = MediaItem.fromUri(url)
+    private fun startPlayback(url: String, mimeType: String, headers: Map<String, String>) {
+        val isHls = url.contains(".m3u8", ignoreCase = true) ||
+            mimeType.contains("mpegurl", ignoreCase = true) ||
+            mimeType.contains("m3u8", ignoreCase = true)
+        val resolvedMime = when {
+            mimeType.isNotBlank() -> mimeType
+            isHls -> MimeTypes.APPLICATION_M3U8
+            else -> MimeTypes.VIDEO_MP4
+        }
+        val item = MediaItem.Builder()
+            .setUri(url)
+            .setMimeType(resolvedMime)
+            .build()
         val client = HongguoApiClient.defaultClient().newBuilder()
             .addInterceptor { chain ->
                 val req = chain.request().newBuilder()
@@ -127,8 +155,15 @@ class PlaybackActivity : AppCompatActivity() {
                 chain.proceed(req.build())
             }
             .build()
-        val factory = OkHttpDataSource.Factory(client)
-        val mediaSource = DefaultMediaSourceFactory(factory).createMediaSource(item)
+        val dataSource = OkHttpDataSource.Factory(client)
+        // Force HlsMediaSource for NAS /api/tc/.../index.m3u8 — DefaultMediaSourceFactory
+        // was falling through to ProgressiveMediaPeriod and failing to parse the playlist.
+        val mediaSource: MediaSource = if (isHls) {
+            HlsMediaSource.Factory(dataSource).createMediaSource(item)
+        } else {
+            DefaultMediaSourceFactory(dataSource).createMediaSource(item)
+        }
+        android.util.Log.i("HongguoPlay", "startPlayback hls=$isHls mime=$resolvedMime")
         player?.setMediaSource(mediaSource)
         player?.prepare()
         player?.playWhenReady = true

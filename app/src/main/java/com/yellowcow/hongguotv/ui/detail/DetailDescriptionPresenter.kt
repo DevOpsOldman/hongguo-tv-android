@@ -8,6 +8,8 @@ class DetailDescriptionPresenter : AbstractDetailsDescriptionPresenter() {
         val detail = item as? SeriesDetail ?: return
         viewHolder.title.text = detail.title
         viewHolder.subtitle.text = detail.remarks.ifBlank { detail.tags.joinToString(" · ") }
-        viewHolder.body.text = detail.description.ifBlank { "暂无简介" }
+        // Keep overview compact so the 「选集」 row below remains visible on TV.
+        val desc = detail.description.ifBlank { "暂无简介" }
+        viewHolder.body.text = if (desc.length > 120) desc.take(120) + "…" else desc
     }
 }

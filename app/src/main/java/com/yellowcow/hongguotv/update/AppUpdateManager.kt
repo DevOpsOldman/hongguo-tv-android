@@ -1,0 +1,296 @@
+package com.yellowcow.hongguotv.update
+
+import android.app.Activity
+import android.app.ProgressDialog
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.util.Log
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.core.content.FileProvider
+import com.yellowcow.hongguotv.BuildConfig
+import com.yellowcow.hongguotv.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.Request
+import java.io.File
+import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Checks GitHub Releases for a newer APK and installs it.
+ * Gated by [R.bool.version_update_enabled].
+ */
+object AppUpdateManager {
+    private const val TAG = "GitHubUpdate"
+    private const val PREF = "github_app_update"
+    private const val KEY_SKIPPED = "skipped_version"
+
+    private var checkJob: Job? = null
+    private var dialogShowing = false
+    private val activityRef = AtomicReferenceActivity()
+
+    fun isEnabled(context: Context): Boolean =
+        context.resources.getBoolean(R.bool.version_update_enabled)
+
+    fun checkOnLaunch(activity: Activity) {
+        check(activity, silentIfLatest = true)
+    }
+
+    fun checkManual(activity: Activity) {
+        check(activity, silentIfLatest = false)
+    }
+
+    private fun check(activity: Activity, silentIfLatest: Boolean) {
+        activityRef.set(activity)
+        if (!isEnabled(activity)) {
+            if (!silentIfLatest) {
+                toast(activity, activity.getString(R.string.app_update_disabled))
+            }
+            return
+        }
+        if (checkJob?.isActive == true) return
+
+        val owner = activity.getString(R.string.github_releases_owner).trim()
+        val repo = activity.getString(R.string.github_releases_repo).trim()
+        if (owner.isEmpty() || repo.isEmpty()) {
+            if (!silentIfLatest) toast(activity, activity.getString(R.string.app_update_check_failed))
+            return
+        }
+
+        checkJob = CoroutineScope(Dispatchers.Main).launch {
+            try {
+                val release = withContext(Dispatchers.IO) {
+                    GitHubUpdateClient(owner, repo).fetchLatestRelease()
+                }
+                if (release == null || release.versionName.isBlank()) {
+                    if (!silentIfLatest) {
+                        toast(activity, activity.getString(R.string.app_update_already_latest))
+                    }
+                    return@launch
+                }
+                val local = BuildConfig.VERSION_NAME
+                val newer = VersionComparator.isNewer(local, release.versionName)
+                Log.i(TAG, "local=$local remote=${release.versionName} newer=$newer apk=${release.apkUrl}")
+                if (!newer) {
+                    if (!silentIfLatest) {
+                        toast(activity, activity.getString(R.string.app_update_already_latest))
+                    }
+                    return@launch
+                }
+                val skipped = skippedVersion(activity)
+                // Launch check respects "稍后"; manual check always re-prompts.
+                if (silentIfLatest && skipped != null && skipped == release.versionName) {
+                    return@launch
+                }
+                showUpdateDialog(activity, release)
+            } catch (e: Exception) {
+                Log.e(TAG, "check failed", e)
+                if (!silentIfLatest) {
+                    toast(activity, activity.getString(R.string.app_update_check_failed))
+                }
+            }
+        }
+    }
+
+    private fun showUpdateDialog(activity: Activity, release: GitHubRelease) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        if (dialogShowing) return
+        dialogShowing = true
+        val log = release.body.trim().ifBlank {
+            activity.getString(R.string.app_update_no_changelog)
+        }
+        val message = activity.getString(R.string.app_update_message, release.versionName, log)
+        AlertDialog.Builder(activity)
+            .setTitle(R.string.app_update_title)
+            .setMessage(message)
+            .setCancelable(true)
+            .setPositiveButton(R.string.app_update_now) { _, _ ->
+                dialogShowing = false
+                startDownload(activity, release)
+            }
+            .setNegativeButton(R.string.app_update_later) { _, _ ->
+                dialogShowing = false
+                saveSkipped(activity, release.versionName)
+            }
+            .setOnDismissListener { dialogShowing = false }
+            .show()
+    }
+
+    private fun startDownload(activity: Activity, release: GitHubRelease) {
+        val url = release.apkUrl
+        if (url.isNullOrBlank()) {
+            toast(activity, activity.getString(R.string.app_update_no_apk))
+            // Fallback: open release page in browser if no APK asset.
+            if (release.htmlUrl.isNotBlank()) {
+                runCatching {
+                    activity.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl)),
+                    )
+                }
+            }
+            return
+        }
+        val dialog = ProgressDialog(activity).apply {
+            setTitle(activity.getString(R.string.app_update_downloading))
+            setProgressStyle(ProgressDialog.STYLE_HORIZONTAL)
+            isIndeterminate = false
+            max = 100
+            setCancelable(true)
+            setCanceledOnTouchOutside(false)
+        }
+        val cancelled = AtomicBoolean(false)
+        dialog.setButton(ProgressDialog.BUTTON_NEGATIVE, activity.getString(R.string.app_update_cancel)) { d, _ ->
+            cancelled.set(true)
+            d.dismiss()
+        }
+        dialog.show()
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    downloadApk(activity, url, release.versionName, cancelled) { read, total ->
+                        activity.runOnUiThread {
+                            if (!dialog.isShowing) return@runOnUiThread
+                            if (total > 0) {
+                                dialog.progress = ((read * 100) / total).toInt().coerceIn(0, 100)
+                            } else {
+                                dialog.isIndeterminate = true
+                            }
+                        }
+                    }
+                }
+                if (cancelled.get()) return@launch
+                if (dialog.isShowing) dialog.dismiss()
+                if (!canInstallPackages(activity)) {
+                    requestInstallPermission(activity)
+                    toast(activity, activity.getString(R.string.app_update_need_install_perm))
+                    return@launch
+                }
+                installApk(activity, file)
+            } catch (e: java.util.concurrent.CancellationException) {
+                if (dialog.isShowing) dialog.dismiss()
+            } catch (e: Exception) {
+                Log.e(TAG, "download failed", e)
+                if (dialog.isShowing) dialog.dismiss()
+                toast(activity, activity.getString(R.string.app_update_download_failed))
+            }
+        }
+    }
+
+    private fun downloadApk(
+        context: Context,
+        url: String,
+        versionName: String,
+        cancelled: AtomicBoolean,
+        onProgress: (Long, Long) -> Unit,
+    ): File {
+        val dir = File(context.cacheDir, "apk").also { it.mkdirs() }
+        val safe = versionName.replace(Regex("[^0-9A-Za-z._-]"), "_")
+        val dest = File(dir, "hongguo-tv-v$safe.apk")
+        if (dest.exists()) dest.delete()
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.startsWith("hongguo-tv-v") && f.name.endsWith(".apk") && f != dest) {
+                f.delete()
+            }
+        }
+        val client = GitHubUpdateClient.defaultClient().newBuilder()
+            .readTimeout(15, java.util.concurrent.TimeUnit.MINUTES)
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/octet-stream")
+            .header("User-Agent", "hongguo-tv-android")
+            .get()
+            .build()
+        client.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) error("http ${resp.code}")
+            val body = resp.body ?: error("empty body")
+            val total = body.contentLength()
+            dest.outputStream().use { out ->
+                body.byteStream().use { input ->
+                    val buf = ByteArray(16 * 1024)
+                    var readTotal = 0L
+                    while (true) {
+                        if (cancelled.get()) break
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        readTotal += n
+                        onProgress(readTotal, total)
+                    }
+                }
+            }
+        }
+        if (cancelled.get()) {
+            dest.delete()
+            throw java.util.concurrent.CancellationException("cancelled")
+        }
+        if (dest.length() <= 0L) {
+            dest.delete()
+            error("empty apk")
+        }
+        return dest
+    }
+
+    private fun canInstallPackages(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+
+    private fun requestInstallPermission(activity: Activity) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                activity.startActivity(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                        data = Uri.parse("package:${activity.packageName}")
+                    },
+                )
+            }
+        }
+    }
+
+    private fun installApk(activity: Activity, file: File) {
+        val uri = FileProvider.getUriForFile(
+            activity,
+            "${activity.packageName}.fileprovider",
+            file,
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        activity.startActivity(intent)
+    }
+
+    private fun skippedVersion(context: Context): String? =
+        context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+            .getString(KEY_SKIPPED, null)
+            ?.takeIf { it.isNotBlank() }
+
+    private fun saveSkipped(context: Context, version: String) {
+        context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SKIPPED, version)
+            .apply()
+    }
+
+    private fun toast(activity: Activity, text: String) {
+        Toast.makeText(activity, text, Toast.LENGTH_SHORT).show()
+    }
+
+    private class AtomicReferenceActivity {
+        private var ref: WeakReference<Activity>? = null
+        fun set(activity: Activity) {
+            ref = WeakReference(activity)
+        }
+    }
+}

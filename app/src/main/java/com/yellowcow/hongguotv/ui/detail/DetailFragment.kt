@@ -8,7 +8,7 @@ import androidx.leanback.widget.Action
 import androidx.leanback.widget.ArrayObjectAdapter
 import androidx.leanback.widget.ClassPresenterSelector
 import androidx.leanback.widget.DetailsOverviewRow
-import androidx.leanback.widget.FullWidthDetailsOverviewRowPresenter
+import androidx.leanback.widget.DetailsOverviewRowPresenter
 import androidx.leanback.widget.HeaderItem
 import androidx.leanback.widget.ListRow
 import androidx.leanback.widget.ListRowPresenter
@@ -28,10 +28,17 @@ class DetailFragment : DetailsSupportFragment() {
     private var seriesId: String = ""
     private var seriesTitle: String = ""
     private var detail: SeriesDetail? = null
-    private val overviewPresenter = FullWidthDetailsOverviewRowPresenter(DetailDescriptionPresenter())
+    // Classic (non-full-width) overview leaves room for the 「选集」 ListRow underneath.
+    private val overviewPresenter = DetailsOverviewRowPresenter(DetailDescriptionPresenter())
     private val rowsAdapter = ArrayObjectAdapter(ClassPresenterSelector().apply {
         addClassPresenter(DetailsOverviewRow::class.java, overviewPresenter)
-        addClassPresenter(ListRow::class.java, ListRowPresenter())
+        addClassPresenter(
+            ListRow::class.java,
+            ListRowPresenter().apply {
+                shadowEnabled = false
+                selectEffectEnabled = false
+            },
+        )
     })
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -39,6 +46,7 @@ class DetailFragment : DetailsSupportFragment() {
         seriesId = arguments?.getString(ARG_SERIES_ID).orEmpty()
         seriesTitle = arguments?.getString(ARG_TITLE).orEmpty()
         adapter = rowsAdapter
+        overviewPresenter.setOnActionClickedListener { action -> handleAction(action) }
         onItemViewClickedListener = androidx.leanback.widget.OnItemViewClickedListener { _, item, _, _ ->
             when (item) {
                 is EpisodeItem -> playEpisode(item)
@@ -103,10 +111,12 @@ class DetailFragment : DetailsSupportFragment() {
             })
         }
         rowsAdapter.add(overview)
-        val epAdapter = ArrayObjectAdapter(EpisodePresenter())
-        value.episodes.forEach { epAdapter.add(it) }
-        rowsAdapter.add(ListRow(HeaderItem(1, getString(R.string.episodes)), epAdapter))
-
+        if (value.episodes.isNotEmpty()) {
+            val epAdapter = ArrayObjectAdapter(EpisodePresenter())
+            value.episodes.forEach { epAdapter.add(it) }
+            val headerLabel = getString(R.string.episodes) + " · ${value.episodes.size}"
+            rowsAdapter.add(ListRow(HeaderItem(1, headerLabel), epAdapter))
+        }
     }
 
     private fun handleAction(action: Action) {

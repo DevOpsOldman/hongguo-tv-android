@@ -26,6 +26,7 @@ import com.yellowcow.hongguotv.model.EngineOutcome
 import com.yellowcow.hongguotv.model.VodItem
 import com.yellowcow.hongguotv.ui.detail.DetailActivity
 import com.yellowcow.hongguotv.ui.search.SearchActivity
+import com.yellowcow.hongguotv.update.AppUpdateManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -76,6 +77,7 @@ class MainBrowseFragment : BrowseSupportFragment() {
         }
         addPage(getString(R.string.row_history), PAGE_HISTORY)
         addPage(getString(R.string.row_favorites), PAGE_FAVORITES)
+        addPage(getString(R.string.row_check_update), PAGE_CHECK_UPDATE)
 
         // Refresh class names from NAS asynchronously, rebuild headers if changed.
         lifecycleScope.launch {
@@ -127,6 +129,7 @@ class MainBrowseFragment : BrowseSupportFragment() {
     companion object {
         const val PAGE_HISTORY = "history"
         const val PAGE_FAVORITES = "favorites"
+        const val PAGE_CHECK_UPDATE = "check_update"
         const val PAGE_CATEGORY_PREFIX = "cat:"
     }
 }
@@ -228,6 +231,28 @@ class CategoryGridFragment :
                 )
                 hasMore = false
                 loading = false
+            }
+            return
+        }
+
+        if (key == MainBrowseFragment.PAGE_CHECK_UPDATE) {
+            if (!reset && gridAdapter.size() > 0) return
+            loading = true
+            val enabled = AppUpdateManager.isEnabled(requireContext())
+            gridAdapter.clear()
+            gridAdapter.add(
+                EmptyHint(
+                    if (enabled) {
+                        "正在检查 GitHub Releases…\n也可在 config.xml 将 version_update_enabled 设为 false 关闭"
+                    } else {
+                        getString(R.string.app_update_disabled)
+                    },
+                ),
+            )
+            hasMore = false
+            loading = false
+            if (enabled) {
+                activity?.let { AppUpdateManager.checkManual(it) }
             }
             return
         }

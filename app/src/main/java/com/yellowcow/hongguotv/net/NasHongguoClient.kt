@@ -109,30 +109,23 @@ class NasHongguoClient(
     suspend fun play(episodeId: String): PlayResult = withContext(Dispatchers.IO) {
         val json = getJson("/api/play?id=${enc(episodeId)}")
         val options = json.optJSONObject("quality")?.optJSONArray("options")
-        // Prefer progressive H.264 for TV emulator / older boxes.
+        // Prefer NAS-transcoded HLS. The progressive "compat" option often 503s when
+        // upstream video_tab is rate-limited, while /api/tc/.../index.m3u8 stays healthy.
         var chosenUrl = json.optString("url")
         var mime = json.optString("contentType").ifBlank { "video/mp4" }
         var codec = ""
-        if (options != null) {
-            var pick: JSONObject? = null
-            for (i in 0 until options.length()) {
-                val opt = options.optJSONObject(i) ?: continue
-                if (opt.optString("key") == "compat" || opt.optString("codec") == "h264") {
-                    pick = opt
-                    break
-                }
-            }
-            if (pick == null && options.length() > 0) pick = options.optJSONObject(0)
-            if (pick != null) {
-                chosenUrl = pick.optString("url").ifBlank { chosenUrl }
-                codec = pick.optString("codec")
-                mime = when {
-                    pick.optBoolean("hls") -> "application/vnd.apple.mpegurl"
-                    codec == "h264" -> "video/mp4"
-                    else -> mime
-                }
+        val pick = pickPlayOption(options)
+        if (pick != null) {
+            chosenUrl = pick.optString("url").ifBlank { chosenUrl }
+            codec = pick.optString("codec")
+            mime = when {
+                pick.optBoolean("hls") || chosenUrl.contains(".m3u8") ->
+                    "application/vnd.apple.mpegurl"
+                codec == "h264" -> "video/mp4"
+                else -> mime
             }
         }
+        if (chosenUrl.isBlank()) error("NAS play returned empty url")
         PlayResult(
             url = absoluteUrl(chosenUrl),
             mimeType = mime,
@@ -140,6 +133,48 @@ class NasHongguoClient(
             channel = "nas",
             codec = codec,
         )
+    }
+
+    /**
+     * Score quality options for Android TV / Media3:
+     * 1) server-transcoded HLS (reliable)
+     * 2) lower height first (360p/480p) for emulator & older boxes
+     * 3) progressive compat only as last resort (often UPSTREAM_EMPTY / 503)
+     */
+    private fun pickPlayOption(options: JSONArray?): JSONObject? {
+        if (options == null || options.length() == 0) return null
+        var best: JSONObject? = null
+        var bestScore = Int.MIN_VALUE
+        for (i in 0 until options.length()) {
+            val opt = options.optJSONObject(i) ?: continue
+            val url = opt.optString("url")
+            if (url.isBlank()) continue
+            val hls = opt.optBoolean("hls") || url.contains(".m3u8")
+            val transcoded = opt.optBoolean("transcode")
+            val height = opt.optInt("height", 0).let { if (it <= 0) 720 else it }
+            val key = opt.optString("key")
+            val progressiveCompat = key == "compat" || (!hls && opt.optString("codec") == "h264")
+            var score = 0
+            when {
+                hls && transcoded -> score += 1_000
+                hls -> score += 700
+                progressiveCompat -> score += 100 // last resort
+                else -> score += 200
+            }
+            // Prefer 360–540p; penalize very high bitrates on TV emulator.
+            score += when {
+                height in 360..540 -> 50
+                height in 541..720 -> 30
+                height > 720 -> 10
+                else -> 20
+            }
+            score -= height / 10
+            if (score > bestScore) {
+                bestScore = score
+                best = opt
+            }
+        }
+        return best ?: options.optJSONObject(0)
     }
 
     fun absoluteUrl(pathOrUrl: String): String {

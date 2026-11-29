@@ -5,11 +5,13 @@ import android.os.SystemClock
 import androidx.activity.OnBackPressedCallback
 import androidx.fragment.app.FragmentActivity
 import com.yellowcow.hongguotv.ui.browse.MainBrowseFragment
+import com.yellowcow.hongguotv.update.AppUpdateManager
 
 class MainActivity : FragmentActivity() {
     /** Ignore Back briefly after resume so a leftover remote Back does not exit the app. */
     private var absorbBackUntilElapsed: Long = 0L
     private var sawStart: Boolean = false
+    private var updateChecked: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -34,6 +36,14 @@ class MainActivity : FragmentActivity() {
             supportFragmentManager.beginTransaction()
                 .replace(android.R.id.content, MainBrowseFragment(), TAG_BROWSE)
                 .commit()
+        }
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        if (!updateChecked) {
+            updateChecked = true
+            window.decorView.post { AppUpdateManager.checkOnLaunch(this) }
         }
     }
 

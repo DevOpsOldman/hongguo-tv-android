@@ -61,6 +61,28 @@ gradlew.bat assembleDebug
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
+## 版本更新（GitHub Releases）
+
+TV 端启动时会检查 GitHub [Releases](https://github.com/DevOpsOldman/hongguo-tv-android/releases) 是否有更新（也可在左侧菜单点「检查更新」）。
+
+开关在 `app/src/main/res/values/config.xml`：
+
+```xml
+<bool name="version_update_enabled">true</bool>
+```
+
+设为 `false` 即关闭自动检查与手动检查。
+
+发版步骤：
+
+1. 提高 `app/build.gradle.kts` 里的 `versionName`（如 `1.0.1`）并打包 APK  
+2. GitHub → Releases → Draft a new release  
+3. Tag 填 `v1.0.1`（与 versionName 对应，可带 `v` 前缀）  
+4. 上传 `*.apk` 作为 Assets  
+5. Publish release  
+
+客户端用 tag 与本地 `versionName` 比较；有更新则下载 APK 并调起安装。
+
 ## 包名
 
 - `applicationId`：`com.yellowcow.hongguotv`
