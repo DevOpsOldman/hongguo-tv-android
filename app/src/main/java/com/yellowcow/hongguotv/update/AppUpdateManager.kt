@@ -1,6 +1,7 @@
 package com.yellowcow.hongguotv.update
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.ProgressDialog
 import android.content.Context
 import android.content.Intent
@@ -8,8 +9,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import android.view.ContextThemeWrapper
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
 import com.yellowcow.hongguotv.BuildConfig
 import com.yellowcow.hongguotv.R
@@ -107,7 +108,9 @@ object AppUpdateManager {
             activity.getString(R.string.app_update_no_changelog)
         }
         val message = activity.getString(R.string.app_update_message, release.versionName, log)
-        AlertDialog.Builder(activity)
+        // Leanback activities are not AppCompat-themed; use platform AlertDialog.
+        val themed = ContextThemeWrapper(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        AlertDialog.Builder(themed)
             .setTitle(R.string.app_update_title)
             .setMessage(message)
             .setCancelable(true)
@@ -137,7 +140,8 @@ object AppUpdateManager {
             }
             return
         }
-        val dialog = ProgressDialog(activity).apply {
+        val themed = ContextThemeWrapper(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        val dialog = ProgressDialog(themed).apply {
             setTitle(activity.getString(R.string.app_update_downloading))
             setProgressStyle(ProgressDialog.STYLE_HORIZONTAL)
             isIndeterminate = false
