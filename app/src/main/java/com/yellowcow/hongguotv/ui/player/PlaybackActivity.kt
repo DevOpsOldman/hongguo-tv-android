@@ -85,7 +85,7 @@ class PlaybackActivity : AppCompatActivity() {
     private fun initPlayer() {
         val httpClient = OkHttpClient.Builder().build()
         val dataSourceFactory = OkHttpDataSource.Factory(httpClient)
-        player = ExoPlayer.Builder(this)
+        player = ExoPlayer.Builder(this, androidx.media3.exoplayer.DefaultRenderersFactory(this).setEnableDecoderFallback(true))
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
             .also { exo ->
@@ -107,11 +107,20 @@ class PlaybackActivity : AppCompatActivity() {
             }
     }
 
+    private var activeId = ""
+    private var resumeMs = 0L
+    private var loadingJob: kotlinx.coroutines.Job? = null
+
     private fun playCurrent() {
+        loadingJob?.cancel()
+        player?.stop()
+        activeId = ""
         val ep = episodes.getOrNull(currentIndex) ?: return
         showOverlay("${seriesTitle} · ${ep.name}")
         val app = application as HongguoTvApp
-        lifecycleScope.launch {
+        loadingJob = lifecycleScope.launch {
+            val last = app.library.progress(seriesId)
+            resumeMs = last?.takeIf { it.episodeId == ep.id && it.durationMs - it.positionMs > 2000 }?.positionMs ?: 0L
             val result = withContext(Dispatchers.IO) {
                 app.engines.play(PlayRequest(episodeId = ep.id, seriesId = seriesId))
             }
@@ -119,7 +128,7 @@ class PlaybackActivity : AppCompatActivity() {
                 is EngineOutcome.Ok -> {
                     android.util.Log.i(
                         "HongguoPlay",
-                        "play ok url=${result.value.url} mime=${result.value.mimeType} codec=${result.value.codec}",
+                        "play ok mime=${result.value.mimeType} codec=${result.value.codec}",
                     )
                     startPlayback(result.value.url, result.value.mimeType, result.value.headers)
                 }
@@ -164,7 +173,8 @@ class PlaybackActivity : AppCompatActivity() {
             DefaultMediaSourceFactory(dataSource).createMediaSource(item)
         }
         android.util.Log.i("HongguoPlay", "startPlayback hls=$isHls mime=$resolvedMime")
-        player?.setMediaSource(mediaSource)
+        activeId = episodes[currentIndex].id
+        player?.setMediaSource(mediaSource, resumeMs)
         player?.prepare()
         player?.playWhenReady = true
     }
@@ -180,6 +190,15 @@ class PlaybackActivity : AppCompatActivity() {
         if (currentIndex <= 0) return
         currentIndex -= 1
         playCurrent()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode in listOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)) {
+            if (event.action == KeyEvent.ACTION_DOWN) onKeyDown(event.keyCode, event)
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
@@ -219,8 +238,8 @@ class PlaybackActivity : AppCompatActivity() {
         }, 3000)
     }
 
-    override fun onStop() {
-        super.onStop()
+    override fun onPause() {
+        super.onPause()
         saveProgress()
         player?.pause()
     }
@@ -230,14 +249,11 @@ class PlaybackActivity : AppCompatActivity() {
         val ep = episodes.getOrNull(currentIndex) ?: return
         val p = player ?: return
         val app = application as HongguoTvApp
-        lifecycleScope.launch(Dispatchers.IO) {
-            app.library.saveProgress(
-                d,
-                ep.id,
-                ep.name,
-                p.currentPosition,
-                p.duration.coerceAtLeast(1L),
-            )
+        val position = p.currentPosition
+        val duration = p.duration
+        if (ep.id != activeId || position <= 0 || duration <= 0) return
+        app.writes.launch {
+            app.library.saveProgress(d, ep.id, ep.name, position, duration)
         }
     }
 

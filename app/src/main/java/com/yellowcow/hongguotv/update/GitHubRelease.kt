@@ -8,6 +8,7 @@ data class GitHubRelease(
     val apkUrl: String?,
     val apkName: String?,
     val apkSize: Long?,
+    val sha256: String? = null,
 ) {
     /** Normalized version string without leading `v`/`V`. */
     val versionName: String

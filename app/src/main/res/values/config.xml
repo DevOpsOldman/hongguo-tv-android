@@ -5,11 +5,11 @@
       Leave empty to skip NAS and use BuiltinHongguoEngine / DemoEngine only.
       Example: http://192.168.1.100:18787
     -->
-    <string name="nas_hongguo_base_url" translatable="false">http://192.168.31.186:18787</string>
+    <string name="nas_hongguo_base_url" translatable="false"></string>
 
     <!--
       Version update via GitHub Releases.
-      Set version_update_enabled=false to disable all update checks / prompts.
+      Set version_update_enabled=false to disable automatic checks by default.
       Publish: GitHub → Releases → tag vX.Y.Z → upload *.apk asset.
     -->
     <bool name="version_update_enabled">true</bool>

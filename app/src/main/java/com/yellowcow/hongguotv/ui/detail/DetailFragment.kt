@@ -123,7 +123,10 @@ class DetailFragment : DetailsSupportFragment() {
         val d = detail ?: return
         val app = requireActivity().application as HongguoTvApp
         when (action.id) {
-            ACTION_PLAY -> playEpisode(d.episodes.firstOrNull())
+            ACTION_PLAY -> lifecycleScope.launch {
+                val last = app.library.progress(d.id)
+                if (isAdded) playEpisode(d.episodes.find { it.id == last?.episodeId })
+            }
             ACTION_FAV -> toggleFavorite(app, d)
         }
     }
@@ -155,7 +158,7 @@ class DetailFragment : DetailsSupportFragment() {
                 d.title,
                 d.episodes,
                 ep.id,
-                ep.index,
+                d.episodes.indexOf(ep),
             ),
         )
     }

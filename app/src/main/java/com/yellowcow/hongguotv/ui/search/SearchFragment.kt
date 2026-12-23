@@ -116,6 +116,12 @@ class SearchFragment : VerticalGridSupportFragment() {
 
             val pageItems: List<VodItem>
             val apiHasMore: Boolean
+            val partial = result is EngineOutcome.Ok && result.value.channel == "category-search"
+            val emptyText = when {
+                result is EngineOutcome.Err -> "红果搜索暂不可用，请稍后重试"
+                partial -> "红果短剧分类前 3 页内未找到匹配影片"
+                else -> getString(R.string.search_empty)
+            }
             when (result) {
                 is EngineOutcome.Ok -> {
                     pageItems = result.value.items
@@ -137,19 +143,21 @@ class SearchFragment : VerticalGridSupportFragment() {
             }
 
             if (page == 1 && added == 0) {
-                gridAdapter.add(EmptyHint(getString(R.string.search_empty)))
-                statusListener?.invoke(getString(R.string.search_empty))
+                gridAdapter.add(EmptyHint(emptyText))
+                statusListener?.invoke(emptyText)
             } else if (gridAdapter.size() > 0 && gridAdapter.get(0) !is EmptyHint) {
                 statusListener?.invoke(
-                    getString(R.string.search_result_count, q, seenIds.size),
+                    getString(R.string.search_result_count, q, seenIds.size) +
+                        if (partial) " · 仅红果短剧分类前 3 页" else "",
                 )
                 if (stealFocusOnResults && page == 1) {
-                    focusWall()
+                    stealFocusOnResults = false
+                    view?.post { focusWall() }
                 }
             }
 
             nextPage = page + 1
-            hasMore = added > 0 || (apiHasMore && pageItems.isNotEmpty())
+            hasMore = apiHasMore && added > 0
             loading = false
             if (hasMore && gridAdapter.size() < PREFETCH_REMAINING) {
                 loadMore()

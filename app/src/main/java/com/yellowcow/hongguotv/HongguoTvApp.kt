@@ -8,6 +8,7 @@ import com.yellowcow.hongguotv.engine.NasHongguoEngine
 import com.yellowcow.hongguotv.net.NasHongguoClient
 
 class HongguoTvApp : Application() {
+    val writes = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
     lateinit var engines: EngineRegistry
         private set
     lateinit var library: LibraryRepository
@@ -23,6 +24,6 @@ class HongguoTvApp : Application() {
         } else {
             null
         }
-        engines = EngineRegistry(nas = nas)
+        engines = EngineRegistry(this, nas = nas)
     }
 }

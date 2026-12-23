@@ -49,6 +49,7 @@ class SearchActivity : FragmentActivity() {
         grid.stealFocusOnResults = false
 
         input.doAfterTextChanged { editable ->
+            grid.stealFocusOnResults = false
             debounceJob?.cancel()
             val q = editable?.toString().orEmpty()
             debounceJob = lifecycleScope.launch {
@@ -63,9 +64,8 @@ class SearchActivity : FragmentActivity() {
                 debounceJob?.cancel()
                 hideIme()
                 val q = input.text?.toString().orEmpty()
+                grid.stealFocusOnResults = true
                 grid.search(q)
-                // Enter/Search: move focus onto the result wall.
-                grid.focusWall()
                 true
             } else {
                 false
@@ -94,10 +94,12 @@ class SearchActivity : FragmentActivity() {
         val q = preset.orEmpty()
         if (q.isNotBlank()) {
             input.setText(q)
+            debounceJob?.cancel()
+            grid.stealFocusOnResults = focusWall
             input.setSelection(q.length)
             hideIme()
             grid.search(q)
-            if (focusWall) input.post { grid.focusWall() }
+
         } else {
             input.post {
                 input.requestFocus()

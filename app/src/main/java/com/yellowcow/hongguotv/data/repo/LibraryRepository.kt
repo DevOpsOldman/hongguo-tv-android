@@ -11,6 +11,8 @@ class LibraryRepository(
     private val historyDao: HistoryDao,
     private val favoriteDao: FavoriteDao,
 ) {
+    suspend fun progress(id: String) = historyDao.find(id)
+
     suspend fun recentHistory(): List<HistoryEntity> = historyDao.recent()
 
     suspend fun favorites(): List<FavoriteEntity> = favoriteDao.all()

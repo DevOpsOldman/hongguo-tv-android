@@ -41,6 +41,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onPostResume() {
         super.onPostResume()
+        AppUpdateManager.resumeInstall(this)
         if (!updateChecked) {
             updateChecked = true
             window.decorView.post { AppUpdateManager.checkOnLaunch(this) }

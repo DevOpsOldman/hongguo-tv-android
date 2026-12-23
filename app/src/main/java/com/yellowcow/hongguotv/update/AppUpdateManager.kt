@@ -14,19 +14,22 @@ import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.yellowcow.hongguotv.BuildConfig
 import com.yellowcow.hongguotv.R
-import kotlinx.coroutines.CoroutineScope
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import android.content.pm.PackageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
-import java.lang.ref.WeakReference
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Checks GitHub Releases for a newer APK and installs it.
- * Gated by [R.bool.version_update_enabled].
+ * Auto-check on launch is gated by [UpdatePreferences.isAutoUpdateEnabled].
+ * Manual check always runs (so the TV settings page can verify updates after enabling).
  */
 object AppUpdateManager {
     private const val TAG = "GitHubUpdate"
@@ -35,12 +38,21 @@ object AppUpdateManager {
 
     private var checkJob: Job? = null
     private var dialogShowing = false
-    private val activityRef = AtomicReferenceActivity()
+    private var pending: Pair<File, GitHubRelease>? = null
+    private var downloading = false
 
-    fun isEnabled(context: Context): Boolean =
-        context.resources.getBoolean(R.bool.version_update_enabled)
+    /** Whether automatic update checks are on (TV settings switch). */
+    fun isAutoUpdateEnabled(context: Context): Boolean =
+        UpdatePreferences.isAutoUpdateEnabled(context)
+
+    @Deprecated("Use isAutoUpdateEnabled", ReplaceWith("isAutoUpdateEnabled(context)"))
+    fun isEnabled(context: Context): Boolean = isAutoUpdateEnabled(context)
 
     fun checkOnLaunch(activity: Activity) {
+        if (!UpdatePreferences.isAutoUpdateEnabled(activity)) {
+            Log.i(TAG, "auto update off — skip launch check")
+            return
+        }
         check(activity, silentIfLatest = true)
     }
 
@@ -49,13 +61,7 @@ object AppUpdateManager {
     }
 
     private fun check(activity: Activity, silentIfLatest: Boolean) {
-        activityRef.set(activity)
-        if (!isEnabled(activity)) {
-            if (!silentIfLatest) {
-                toast(activity, activity.getString(R.string.app_update_disabled))
-            }
-            return
-        }
+        if (downloading) return
         if (checkJob?.isActive == true) return
 
         val owner = activity.getString(R.string.github_releases_owner).trim()
@@ -65,7 +71,7 @@ object AppUpdateManager {
             return
         }
 
-        checkJob = CoroutineScope(Dispatchers.Main).launch {
+        checkJob = (activity as LifecycleOwner).lifecycleScope.launch {
             try {
                 val release = withContext(Dispatchers.IO) {
                     GitHubUpdateClient(owner, repo).fetchLatestRelease()
@@ -104,7 +110,7 @@ object AppUpdateManager {
         if (activity.isFinishing || activity.isDestroyed) return
         if (dialogShowing) return
         dialogShowing = true
-        val log = release.body.trim().ifBlank {
+        val log = release.body.trim().take(480).ifBlank {
             activity.getString(R.string.app_update_no_changelog)
         }
         val message = activity.getString(R.string.app_update_message, release.versionName, log)
@@ -123,7 +129,7 @@ object AppUpdateManager {
                 saveSkipped(activity, release.versionName)
             }
             .setOnDismissListener { dialogShowing = false }
-            .show()
+            .show().getButton(AlertDialog.BUTTON_POSITIVE)?.requestFocus()
     }
 
     private fun startDownload(activity: Activity, release: GitHubRelease) {
@@ -154,11 +160,13 @@ object AppUpdateManager {
             cancelled.set(true)
             d.dismiss()
         }
+        dialog.setOnCancelListener { cancelled.set(true) }
         dialog.show()
-        CoroutineScope(Dispatchers.Main).launch {
+        downloading = true
+        (activity as LifecycleOwner).lifecycleScope.launch {
             try {
                 val file = withContext(Dispatchers.IO) {
-                    downloadApk(activity, url, release.versionName, cancelled) { read, total ->
+                    val apk = downloadApk(activity, url, release.versionName, cancelled) { read, total ->
                         activity.runOnUiThread {
                             if (!dialog.isShowing) return@runOnUiThread
                             if (total > 0) {
@@ -168,10 +176,14 @@ object AppUpdateManager {
                             }
                         }
                     }
+                    verify(activity, apk, release)
+                    apk
                 }
                 if (cancelled.get()) return@launch
                 if (dialog.isShowing) dialog.dismiss()
+                if (activity.isFinishing || activity.isDestroyed) return@launch
                 if (!canInstallPackages(activity)) {
+                    pending = file to release
                     requestInstallPermission(activity)
                     toast(activity, activity.getString(R.string.app_update_need_install_perm))
                     return@launch
@@ -182,7 +194,10 @@ object AppUpdateManager {
             } catch (e: Exception) {
                 Log.e(TAG, "download failed", e)
                 if (dialog.isShowing) dialog.dismiss()
-                toast(activity, activity.getString(R.string.app_update_download_failed))
+                if (!cancelled.get()) toast(activity, "下载或安装校验失败，请重试")
+            } finally {
+                downloading = false
+                if (dialog.isShowing) dialog.dismiss()
             }
         }
     }
@@ -204,7 +219,7 @@ object AppUpdateManager {
             }
         }
         val client = GitHubUpdateClient.defaultClient().newBuilder()
-            .readTimeout(15, java.util.concurrent.TimeUnit.MINUTES)
+            .readTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
             .build()
         val request = Request.Builder()
             .url(url)
@@ -226,6 +241,7 @@ object AppUpdateManager {
                         if (n <= 0) break
                         out.write(buf, 0, n)
                         readTotal += n
+                        check(readTotal <= 150L * 1024 * 1024)
                         onProgress(readTotal, total)
                     }
                 }
@@ -291,10 +307,54 @@ object AppUpdateManager {
         Toast.makeText(activity, text, Toast.LENGTH_SHORT).show()
     }
 
-    private class AtomicReferenceActivity {
-        private var ref: WeakReference<Activity>? = null
-        fun set(activity: Activity) {
-            ref = WeakReference(activity)
+
+    @Suppress("DEPRECATION")
+    private fun verify(context: Context, apk: File, release: GitHubRelease) {
+        val pm = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES
+                    else PackageManager.GET_SIGNATURES
+        val installed = pm.getPackageInfo(context.packageName, flags)
+        val candidate = checkNotNull(pm.getPackageArchiveInfo(apk.absolutePath, flags))
+        check(candidate.packageName == installed.packageName)
+        check(candidate.versionName == release.versionName)
+        check(VersionComparator.isNewer(checkNotNull(installed.versionName), release.versionName))
+        check(androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(candidate) >
+              androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(installed))
+        fun signers(info: android.content.pm.PackageInfo) =
+            if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners?.toSet()
+            else info.signatures?.toSet()
+        val trusted = signers(installed)
+        check(!trusted.isNullOrEmpty() && trusted == signers(candidate))
+        release.apkSize?.let { check(apk.length() == it) }
+        release.sha256?.let { expected ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            apk.inputStream().use { input ->
+                val buf = ByteArray(32768)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            check(digest.digest().joinToString("") { "%02x".format(it) }.equals(expected, true))
+        }
+        Log.i(TAG, "Verified package, signer and version ${release.versionName}")
+    }
+
+    fun resumeInstall(activity: Activity) {
+        val (file, release) = pending ?: return
+        pending = null
+        if (!canInstallPackages(activity)) {
+            toast(activity, "未允许安装，请在设置中重新检查更新")
+            return
+        }
+        (activity as LifecycleOwner).lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) { verify(activity, file, release) }
+                installApk(activity, file)
+            } catch (e: Exception) {
+                toast(activity, "无法打开系统安装界面，请重新检查更新")
+            }
         }
     }
 }

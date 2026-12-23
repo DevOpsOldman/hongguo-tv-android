@@ -26,7 +26,10 @@ import com.yellowcow.hongguotv.model.EngineOutcome
 import com.yellowcow.hongguotv.model.VodItem
 import com.yellowcow.hongguotv.ui.detail.DetailActivity
 import com.yellowcow.hongguotv.ui.search.SearchActivity
+import com.yellowcow.hongguotv.BuildConfig
 import com.yellowcow.hongguotv.update.AppUpdateManager
+import com.yellowcow.hongguotv.update.UpdatePreferences
+import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -77,10 +80,11 @@ class MainBrowseFragment : BrowseSupportFragment() {
         }
         addPage(getString(R.string.row_history), PAGE_HISTORY)
         addPage(getString(R.string.row_favorites), PAGE_FAVORITES)
-        addPage(getString(R.string.row_check_update), PAGE_CHECK_UPDATE)
+        addPage(getString(R.string.row_settings), PAGE_SETTINGS)
 
         // Refresh class names from NAS asynchronously, rebuild headers if changed.
         lifecycleScope.launch {
+            if (app.engines.nas == null) return@launch
             withContext(Dispatchers.IO) { app.engines.home(1) }
             val latest = app.engines.categories()
             val current = pageKeys.values
@@ -129,8 +133,12 @@ class MainBrowseFragment : BrowseSupportFragment() {
     companion object {
         const val PAGE_HISTORY = "history"
         const val PAGE_FAVORITES = "favorites"
-        const val PAGE_CHECK_UPDATE = "check_update"
+        const val PAGE_SETTINGS = "settings"
         const val PAGE_CATEGORY_PREFIX = "cat:"
+
+        const val SETTING_AUTO_UPDATE = "auto_update"
+        const val SETTING_CHECK_NOW = "check_now"
+        const val SETTING_VERSION = "version"
     }
 }
 
@@ -154,14 +162,15 @@ class CategoryGridFragment :
         super.onCreate(savedInstanceState)
         pageKey = arguments?.getString(ARG_PAGE).orEmpty()
         val gridPresenter = VerticalGridPresenter(FocusHighlight.ZOOM_FACTOR_MEDIUM, false).apply {
-            numberOfColumns = COLUMNS
-            shadowEnabled = true
+            numberOfColumns = if (pageKey == MainBrowseFragment.PAGE_SETTINGS) 1 else COLUMNS
+            shadowEnabled = pageKey != MainBrowseFragment.PAGE_SETTINGS
         }
         setGridPresenter(gridPresenter)
         adapter = gridAdapter
         onItemViewClickedListener = OnItemViewClickedListener { _, item, _, _ ->
             when (item) {
                 is VodItem -> startActivity(DetailActivity.intent(requireContext(), item.id, item.title))
+                is SettingItem -> onSettingClicked(item)
             }
         }
         // Prefetch next page when D-pad approaches the bottom of the wall.
@@ -235,25 +244,12 @@ class CategoryGridFragment :
             return
         }
 
-        if (key == MainBrowseFragment.PAGE_CHECK_UPDATE) {
+        if (key == MainBrowseFragment.PAGE_SETTINGS) {
             if (!reset && gridAdapter.size() > 0) return
             loading = true
-            val enabled = AppUpdateManager.isEnabled(requireContext())
-            gridAdapter.clear()
-            gridAdapter.add(
-                EmptyHint(
-                    if (enabled) {
-                        "正在检查 GitHub Releases…\n也可在 config.xml 将 version_update_enabled 设为 false 关闭"
-                    } else {
-                        getString(R.string.app_update_disabled)
-                    },
-                ),
-            )
+            bindSettings()
             hasMore = false
             loading = false
-            if (enabled) {
-                activity?.let { AppUpdateManager.checkManual(it) }
-            }
             return
         }
 
@@ -263,7 +259,7 @@ class CategoryGridFragment :
         loading = true
         loadJob = lifecycleScope.launch {
             val app = requireActivity().application as HongguoTvApp
-            if (page == 1) app.engines.resetFallback()
+
             val outcome = withContext(Dispatchers.IO) { app.engines.category(catId, page) }
             val pageItems: List<VodItem> = when (outcome) {
                 is EngineOutcome.Ok -> outcome.value.items
@@ -286,6 +282,58 @@ class CategoryGridFragment :
             // threshold — chain-load until the wall is tall enough or exhausted.
             if (hasMore && gridAdapter.size() < PREFETCH_REMAINING) {
                 loadMore()
+            }
+        }
+    }
+
+    private fun bindSettings() {
+        val autoOn = UpdatePreferences.isAutoUpdateEnabled(requireContext())
+        gridAdapter.clear()
+        gridAdapter.add(
+            SettingItem(
+                id = MainBrowseFragment.SETTING_AUTO_UPDATE,
+                title = getString(R.string.settings_auto_update) + if (autoOn) "  · 开" else "  · 关",
+                subtitle = if (autoOn) {
+                    getString(R.string.settings_auto_update_on)
+                } else {
+                    getString(R.string.settings_auto_update_off)
+                },
+                toggled = autoOn,
+            ),
+        )
+        gridAdapter.add(
+            SettingItem(
+                id = MainBrowseFragment.SETTING_CHECK_NOW,
+                title = getString(R.string.settings_check_now),
+                subtitle = getString(R.string.settings_check_now_hint),
+            ),
+        )
+        gridAdapter.add(
+            SettingItem(
+                id = MainBrowseFragment.SETTING_VERSION,
+                title = getString(R.string.settings_current_version, BuildConfig.VERSION_NAME),
+                subtitle = "versionCode ${BuildConfig.VERSION_CODE}",
+            ),
+        )
+    }
+
+    private fun onSettingClicked(item: SettingItem) {
+        when (item.id) {
+            MainBrowseFragment.SETTING_AUTO_UPDATE -> {
+                val enabled = UpdatePreferences.toggleAutoUpdate(requireContext())
+                Toast.makeText(
+                    requireContext(),
+                    if (enabled) {
+                        getString(R.string.settings_auto_update_enabled_toast)
+                    } else {
+                        getString(R.string.settings_auto_update_disabled_toast)
+                    },
+                    Toast.LENGTH_SHORT,
+                ).show()
+                bindSettings()
+            }
+            MainBrowseFragment.SETTING_CHECK_NOW -> {
+                activity?.let { AppUpdateManager.checkManual(it) }
             }
         }
     }

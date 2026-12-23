@@ -7,6 +7,9 @@ import androidx.room.Query
 
 @Dao
 interface HistoryDao {
+    @Query("SELECT * FROM history WHERE seriesId = :id")
+    suspend fun find(id: String): HistoryEntity?
+
     @Query("SELECT * FROM history ORDER BY updatedAt DESC LIMIT :limit")
     suspend fun recent(limit: Int = 20): List<HistoryEntity>
 
