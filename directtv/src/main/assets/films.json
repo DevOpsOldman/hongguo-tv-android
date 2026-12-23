@@ -1,0 +1,25 @@
+{
+  "list": [
+    {
+      "vod_id": "bunny",
+      "vod_name": "大兔子 • Big Buck Bunny",
+      "vod_remarks": "正片 · 2008",
+      "vod_play_url": "播放$https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
+      "vod_content": "© Blender Foundation  /  CC BY 3.0  ·  studio.blender.org/films"
+    },
+    {
+      "vod_id": "sintel",
+      "vod_name": "辛特尔 • Sintel",
+      "vod_remarks": "预告片 · 2010",
+      "vod_play_url": "播放$https://media.w3.org/2010/05/sintel/trailer.mp4",
+      "vod_content": "© Blender Foundation  /  CC BY 3.0  ·  studio.blender.org/films"
+    },
+    {
+      "vod_id": "bunny-trailer",
+      "vod_name": "大兔子 • Big Buck Bunny",
+      "vod_remarks": "预告片 · 2008",
+      "vod_play_url": "播放$https://media.w3.org/2010/05/bunny/trailer.mp4",
+      "vod_content": "© Blender Foundation  /  CC BY 3.0  ·  studio.blender.org/films"
+    }
+  ]
+}
